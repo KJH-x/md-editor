@@ -165,12 +165,19 @@
     }
   }
 
+  function viewportMetrics() {
+    var vv = window.visualViewport;
+    if (vv) return { width: vv.width, height: vv.height };
+    return { width: window.innerWidth, height: window.innerHeight };
+  }
+
   function positionBar(rect) {
     var barRect = bar.getBoundingClientRect();
     var barWidth = barRect.width || 180;
     var barHeight = barRect.height || 38;
-    var viewportW = window.innerWidth;
-    var viewportH = window.innerHeight;
+    var vp = viewportMetrics();
+    var viewportW = vp.width;
+    var viewportH = vp.height;
     var left = rect.left + rect.width / 2 - barWidth / 2;
     left = Math.max(EDGE, Math.min(left, viewportW - barWidth - EDGE));
     var above = rect.top - barHeight - GAP;
@@ -198,7 +205,7 @@
       button.title = t(def.label);
       button.setAttribute('aria-label', t(def.label));
       button.innerHTML = def.icon;
-      button.addEventListener('mousedown', function (event) { event.preventDefault(); });
+      button.addEventListener('pointerdown', function (event) { event.preventDefault(); });
       button.addEventListener('click', makeClickHandler(def));
       bar.appendChild(button);
       buttons[def.id] = button;
@@ -283,7 +290,7 @@
     if (event.key === 'Escape') hide();
   }, true);
 
-  document.addEventListener('mousedown', function (event) {
+  document.addEventListener('pointerdown', function (event) {
     if (!bar || bar.hidden) return;
     if (bar.contains(event.target)) return;
     hide();
@@ -299,13 +306,20 @@
     hide();
   });
 
-  window.addEventListener('resize', function () {
+  function reposition() {
     if (bar && !bar.hidden) {
       var rect = selectionRect();
       if (rect && rect.width && rect.height) positionBar(rect);
       else hide();
     }
-  });
+  }
+
+  window.addEventListener('resize', reposition);
+
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', reposition);
+    window.visualViewport.addEventListener('scroll', reposition);
+  }
 
   window.MDFormatBar = {
     show: show,

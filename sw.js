@@ -1,6 +1,6 @@
 'use strict';
 
-const VER = 2;
+const VER = 6;
 const SHELL = 'md-shell-v' + VER;
 const RUNTIME = 'md-runtime-v' + VER;
 

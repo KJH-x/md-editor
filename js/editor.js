@@ -62,8 +62,6 @@
 
   var effectiveInit = resolveTheme(theme);
   document.documentElement.setAttribute('data-theme', effectiveInit);
-  var MD_TYPEWRITER_KEY = 'md-typewriter';
-  var typewriterMode = safeStorageGet(MD_TYPEWRITER_KEY) !== '0';
 
   function log(tag, msg, data) {
     if (!DEBUG) return;
@@ -494,6 +492,64 @@
     if (active) active.classList.add('md-outline-active');
   }
 
+  // ---- TOC: skip redundant rebuilds ----
+  // Vditor rebuilds .vditor-outline__content with a full innerHTML replace on
+  // every input, even when the heading structure is unchanged — that made the
+  // outline flash while typing. Wrap outline.render() and return early when the
+  // heading signature is identical, so the existing nodes (scroll position,
+  // hover, collapsed state, active marker) are left untouched.
+  function outlineHeadingSignature() {
+    var editor = vditor && vditor.vditor;
+    if (!editor) return '';
+    var container = null;
+    if (editor.preview && editor.preview.element &&
+        editor.preview.element.style.display === 'block') {
+      container = editor.preview.previewElement;
+    } else {
+      var mode = editor[editor.currentMode];
+      container = mode && mode.element;
+    }
+    if (!container || !container.children) return '';
+    var parts = [];
+    for (var i = 0; i < container.children.length; i++) {
+      var child = container.children[i];
+      if (!child.tagName || !/^H[1-6]$/.test(child.tagName)) continue;
+      parts.push(child.id + '\u0000' + child.textContent);
+    }
+    return parts.join('\u0001');
+  }
+
+  function patchOutlineRender(attempt) {
+    attempt = attempt || 0;
+    var editor = vditor && vditor.vditor;
+    var outline = editor && editor.outline;
+    if (!outline) {
+      if (attempt < 20) {
+        setTimeout(function () { patchOutlineRender(attempt + 1); }, 150);
+      }
+      return;
+    }
+    if (outline.__mdRenderPatched) return;
+    outline.__mdRenderPatched = true;
+    var original = outline.render;
+    // Seed from the already-rendered outline, otherwise the first render after
+    // patching would still rewrite the DOM.
+    var seedTarget = outline.element && outline.element.lastElementChild;
+    var lastKey = outlineHeadingSignature();
+    var lastHtml = seedTarget ? seedTarget.innerHTML : '';
+    outline.render = function () {
+      var target = this.element && this.element.lastElementChild;
+      var key = outlineHeadingSignature();
+      if (target && key === lastKey && target.children.length > 0) return lastHtml;
+      var html = original.apply(this, arguments);
+      lastKey = key;
+      lastHtml = html;
+      return html;
+    };
+    var marker = outline.element || document.querySelector('.vditor-outline');
+    if (marker) marker.__mdOutlinePatched = true;
+  }
+
   function applyPageWidth(value) {
     if (value === '' || value === null || value === undefined) return;
     var num = parseInt(value, 10);
@@ -743,50 +799,9 @@
     });
   }
 
-  function editorCursorTop(element) {
-    var selection = window.getSelection();
-    if (!selection || selection.rangeCount === 0) return 0;
-    var rect = selection.getRangeAt(0).getBoundingClientRect();
-    if (!rect || !rect.top) return 0;
-    var elementRect = element.getBoundingClientRect();
-    return rect.top - elementRect.top + element.scrollTop;
-  }
-
-  function applyTypewriterPosition() {
-    if (!vditor || !vditor.vditor || !vditor.vditor.toolbar) return;
-    var editor = vditor.vditor;
-    var element = editor[editor.currentMode].element;
-    if (!editor.options.typewriterMode) {
-      element.style.removeProperty('--editor-bottom');
-      return;
-    }
-    var height = editor.element.classList.contains('vditor--fullscreen') ?
-      window.innerHeight : editor.element.clientHeight;
-    var bottom = Math.max(0, Math.round((height - editor.toolbar.element.offsetHeight) / 2));
-    element.style.setProperty('--editor-bottom', bottom + 'px');
-    var cursorTop = editorCursorTop(element);
-    element.scrollTop = cursorTop + element.scrollTop - element.clientHeight / 2 + 10;
-  }
-
-  function updateTypewriterButton() {
-    if (!vditor || !vditor.vditor || !vditor.vditor.toolbar || !vditor.vditor.toolbar.elements ||
-        !vditor.vditor.toolbar.elements.typewriter) return;
-    var button = vditor.vditor.toolbar.elements.typewriter.children[0];
-    if (button) button.classList.toggle('vditor-menu--current', !!vditor.vditor.options.typewriterMode);
-  }
-
-  function toggleTypewriter() {
-    typewriterMode = !vditor.vditor.options.typewriterMode;
-    vditor.vditor.options.typewriterMode = typewriterMode;
-    safeStorageSet(MD_TYPEWRITER_KEY, typewriterMode ? '1' : '0');
-    applyTypewriterPosition();
-    updateTypewriterButton();
-  }
-
   // ---- Focus mode (M9)：沉浸写作，当前段落高亮、其余压暗 ----
   var MD_FOCUS_KEY = 'md-focus';
   var focusMode = safeStorageGet(MD_FOCUS_KEY) === '1';
-  var focusTimer = null;
   var FOCUS_BLOCK_CLASS = 'md-focus-block';
 
   function focusBlockFromSelection() {
@@ -799,6 +814,17 @@
     return node.closest('p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, table');
   }
 
+  function focusBlocks() {
+    var reset = focusTarget();
+    if (!reset) return [];
+    return Array.prototype.filter.call(reset.children, function (node) {
+      return node.nodeType === 1;
+    });
+  }
+
+  var lastFocusIndex = -1;
+  var lastFocusText = '';
+
   function applyFocusHighlight() {
     var root = document.querySelector('.vditor');
     if (!root) return;
@@ -806,21 +832,60 @@
     var current = root.querySelector('.' + FOCUS_BLOCK_CLASS);
     if (!focusMode) {
       if (current) current.classList.remove(FOCUS_BLOCK_CLASS);
+      lastFocusIndex = -1;
+      lastFocusText = '';
       return;
     }
     var block = focusBlockFromSelection();
-    if (current && block && current === block) return;
+    // Vditor replaces the edited block on every keystroke, which detaches the
+    // selection for a couple of frames. Fall back to the same position, then to
+    // the same text, so the highlight never drops out (that was the flicker).
+    if (!block) {
+      var blocks = focusBlocks();
+      var candidate = lastFocusIndex >= 0 ? blocks[lastFocusIndex] : null;
+      if (candidate && lastFocusText && candidate.textContent !== lastFocusText) {
+        for (var i = 0; i < blocks.length; i++) {
+          if (blocks[i].textContent === lastFocusText) { candidate = blocks[i]; break; }
+        }
+      }
+      if (candidate) block = candidate;
+    }
+    if (!block) return;
+    if (current && current === block) return;
     if (current) current.classList.remove(FOCUS_BLOCK_CLASS);
-    if (block && block.closest('.vditor')) block.classList.add(FOCUS_BLOCK_CLASS);
+    if (block.closest && block.closest('.vditor')) {
+      block.classList.add(FOCUS_BLOCK_CLASS);
+      lastFocusText = block.textContent;
+      var index = focusBlocks().indexOf(block);
+      if (index >= 0) lastFocusIndex = index;
+    }
+  }
+
+  var focusObserver = null;
+
+  function focusTarget() {
+    return document.querySelector('.vditor-ir .vditor-reset, .vditor-wysiwyg .vditor-reset, .vditor-sv');
+  }
+
+  function bindFocusObserver() {
+    // Observe a stable container: Vditor can replace the whole <pre>, which
+    // would silently detach an observer bound to it.
+    var container = document.querySelector('.vditor-content') || document.querySelector('.vditor');
+    if (!container) return;
+    if (focusObserver) focusObserver.disconnect();
+    else {
+      focusObserver = new MutationObserver(function () {
+        if (focusMode) applyFocusHighlight();
+      });
+    }
+    focusObserver.observe(container, { childList: true, subtree: true });
   }
 
   function scheduleFocusHighlight() {
     if (!focusMode) return;
-    if (focusTimer) return;
-    focusTimer = setTimeout(function () {
-      focusTimer = null;
-      applyFocusHighlight();
-    }, 120);
+    // Apply synchronously: Vditor replaces the edited block on every input, so a
+    // delayed re-apply made the current paragraph dim then brighten (flicker).
+    applyFocusHighlight();
   }
 
   function updateFocusButton() {
@@ -835,58 +900,216 @@
     safeStorageSet(MD_FOCUS_KEY, focusMode ? '1' : '0');
     applyFocusHighlight();
     updateFocusButton();
+    if (focusMode) bindFocusObserver();
   }
 
-  // ---- Spellcheck (M10)：Vditor 硬编码 spellcheck=false，运行时开闸 + 文档级语言 ----
-  var MD_SPELLCHECK_KEY = 'md-spellcheck';
-  var spellcheckEnabled = safeStorageGet(MD_SPELLCHECK_KEY) !== '0';
-  var spellcheckTimer = null;
+  // ---- Format toggle (bold / italic / strike / inline-code) ----
+  // Vditor only unwraps when the clicked button carries `vditor-menu--current`,
+  // and after wrapping it leaves the caret outside the node — so a second click
+  // appended another marker pair instead of toggling off. We keep the caret
+  // inside the node and flag the button, so the next click unwraps. Empty marker
+  // pairs (clicking with a collapsed caret) are removed directly.
+  var FORMAT_TOGGLES = {
+    bold: { type: 'strong', prefix: '**', suffix: '**' },
+    italic: { type: 'em', prefix: '*', suffix: '*' },
+    strike: { type: 's', prefix: '~~', suffix: '~~' },
+    'inline-code': { type: 'code', prefix: '`', suffix: '`' }
+  };
+  var formatToggleBusy = false;
 
-  function editorLangForSpellcheck() {
-    var map = { 'zh-CN': 'zh-CN', 'en-US': 'en-US', 'es-ES': 'es-ES', 'hi-IN': 'hi-IN', 'ar-AR': 'ar-AR' };
-    return map[mdI18n.lang] || mdI18n.lang;
+  function formatEditableElement() {
+    var editor = vditor && vditor.vditor;
+    if (!editor) return null;
+    var mode = editor[editor.currentMode];
+    return (mode && mode.element) || null;
   }
 
-  function applySpellcheck() {
-    var lang = editorLangForSpellcheck();
-    var roots = document.querySelectorAll('.vditor-ir, .vditor-wysiwyg, .vditor-sv');
-    for (var i = 0; i < roots.length; i++) {
-      var root = roots[i];
-      var editable = root.getAttribute('contenteditable') === 'true'
-        ? root : root.querySelector('[contenteditable="true"]');
-      if (editable) {
-        editable.spellcheck = spellcheckEnabled;
-        if (editable.lang !== lang) editable.lang = lang;
-      }
-      var textarea = root.querySelector('textarea');
-      if (textarea) {
-        textarea.spellcheck = spellcheckEnabled;
-        textarea.lang = lang;
-      }
-      var preview = root.querySelector('.vditor-sv__preview, .vditor-ir__preview');
-      if (preview && preview.getAttribute('contenteditable') === 'true') {
-        preview.spellcheck = spellcheckEnabled;
-        preview.lang = lang;
-      }
+  function closestFormatNode(type, node) {
+    if (!node) return null;
+    if (node.nodeType === 3) node = node.parentElement;
+    if (!node || !node.closest) return null;
+    return node.closest('[data-type="' + type + '"]');
+  }
+
+  function adjacentFormatNode(type, node) {
+    if (!node) return null;
+    if (node.nodeType === 3) node = node.parentElement;
+    if (!node) return null;
+    var prev = node.previousElementSibling;
+    if (prev && prev.getAttribute && prev.getAttribute('data-type') === type) return prev;
+    var next = node.nextElementSibling;
+    if (next && next.getAttribute && next.getAttribute('data-type') === type) return next;
+    return null;
+  }
+
+  function formatNodeForCaret(def, range) {
+    var direct = closestFormatNode(def.type, range.startContainer);
+    if (direct) return direct;
+    var container = range.startContainer;
+    var offset = range.startOffset;
+    if (container.nodeType === 1) {
+      var before = container.childNodes[offset - 1];
+      var after = container.childNodes[offset];
+      if (before && before.nodeType === 1 && before.getAttribute && before.getAttribute('data-type') === def.type) return before;
+      if (after && after.nodeType === 1 && after.getAttribute && after.getAttribute('data-type') === def.type) return after;
+      return null;
     }
+    return adjacentFormatNode(def.type, container);
   }
 
-  function scheduleSpellcheck() {
-    if (spellcheckTimer) return;
-    spellcheckTimer = setTimeout(function () {
-      spellcheckTimer = null;
-      applySpellcheck();
-    }, 120);
+  function closestAnyFormatNode(node) {
+    if (!node) return null;
+    if (node.nodeType === 3) node = node.parentElement;
+    if (!node || !node.closest) return null;
+    return node.closest('[data-type="strong"], [data-type="em"], [data-type="s"], [data-type="code"]');
   }
 
-  function toggleSpellcheck() {
-    spellcheckEnabled = !spellcheckEnabled;
-    safeStorageSet(MD_SPELLCHECK_KEY, spellcheckEnabled ? '1' : '0');
-    applySpellcheck();
-    setSaveStatus(mdI18n.t(spellcheckEnabled ? 'spellcheck.on' : 'spellcheck.off'), false, 'saved');
+  function selectNodeInner(node) {
+    var inner = node.querySelector('strong, em, s, code') || node;
+    if (!inner.firstChild) return false;
+    var range = document.createRange();
+    range.selectNodeContents(inner);
+    var sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    return true;
   }
+
+  function lastTextNode(node) {
+    var walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT, null);
+    var last = null;
+    var current;
+    while ((current = walker.nextNode())) last = current;
+    return last;
+  }
+
+  function caretIntoNode(node) {
+    var inner = node.querySelector('strong, em, s, code') || node;
+    var target = lastTextNode(inner);
+    if (!target) {
+      target = document.createTextNode('');
+      inner.appendChild(target);
+    }
+    var range = document.createRange();
+    try {
+      range.setStart(target, target.textContent.length);
+      range.collapse(true);
+    } catch (err) {
+      return false;
+    }
+    var sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    return true;
+  }
+
+  function removeEmptyMarkers(def, range) {
+    if (!range.collapsed) return false;
+    var node = range.startContainer;
+    if (!node || node.nodeType !== 3) return false;
+    var offset = range.startOffset;
+    var text = node.textContent;
+    var before = text.slice(0, offset);
+    if (before.slice(-def.prefix.length) !== def.prefix) return false;
+    if (def.prefix === '*' && before.slice(-2) === '**') return false;
+    var after = text.slice(offset);
+    var sibling = node.nextSibling;
+    var guard = 0;
+    while (after.length < def.suffix.length && sibling && guard < 4) {
+      after += sibling.textContent || '';
+      sibling = sibling.nextSibling;
+      guard++;
+    }
+    if (after.slice(0, def.suffix.length) !== def.suffix) return false;
+
+    node.textContent = text.slice(0, offset - def.prefix.length) + text.slice(offset);
+    var caretOffset = offset - def.prefix.length;
+
+    var remaining = def.suffix.length;
+    var walker = node.nextSibling;
+    while (walker && remaining > 0) {
+      var len = (walker.textContent || '').length;
+      if (len === 0) { walker = walker.nextSibling; continue; }
+      if (len >= remaining) {
+        walker.textContent = (walker.textContent || '').slice(remaining);
+        remaining = 0;
+        break;
+      }
+      remaining -= len;
+      walker.textContent = '';
+      walker = walker.nextSibling;
+    }
+
+    var sel = window.getSelection();
+    var caretRange = document.createRange();
+    caretRange.setStart(node, Math.min(caretOffset, node.textContent.length));
+    caretRange.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(caretRange);
+    return true;
+  }
+
+  function bindFormatToggles() {
+    var editor = vditor && vditor.vditor;
+    if (!editor || !editor.toolbar || !editor.toolbar.element) return;
+    var toolbar = editor.toolbar.element;
+    if (toolbar.getAttribute('data-md-toggle-guard') === '1') return;
+    toolbar.setAttribute('data-md-toggle-guard', '1');
+
+    toolbar.addEventListener('click', function (event) {
+      if (formatToggleBusy) return;
+      var button = event.target && event.target.closest ? event.target.closest('[data-type]') : null;
+      if (!button) return;
+      var def = FORMAT_TOGGLES[button.getAttribute('data-type')];
+      if (!def) return;
+      var sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0) return;
+      var range = sel.getRangeAt(0);
+
+      var existing = formatNodeForCaret(def, range);
+      if (existing) {
+        // Toggle off: move the caret inside so Vditor's own unwrap path runs.
+        if (caretIntoNode(existing)) button.classList.add('vditor-menu--current');
+        return;
+      }
+
+      // Applying a *different* format to already-formatted text: select that run
+      // so Vditor wraps it (italic then bold => ***text***) instead of dropping
+      // an empty marker pair next to it and moving the caret off by one.
+      if (range.collapsed) {
+        var host = closestAnyFormatNode(range.startContainer);
+        if (host) selectNodeInner(host);
+      }
+
+      if (removeEmptyMarkers(def, range)) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        formatToggleBusy = true;
+        var editable = formatEditableElement();
+        if (editable) {
+          try { editable.dispatchEvent(new Event('input', { bubbles: true })); } catch (err) {}
+        }
+        setTimeout(function () { formatToggleBusy = false; }, 0);
+        return;
+      }
+
+      // Toggle on: let Vditor wrap, then keep the caret inside the new node so
+      // the next click unwraps instead of appending another marker pair.
+      formatToggleBusy = true;
+      setTimeout(function () {
+        formatToggleBusy = false;
+        var live = window.getSelection();
+        if (!live || live.rangeCount === 0) return;
+        var created = formatNodeForCaret(def, live.getRangeAt(0));
+        if (created && caretIntoNode(created)) button.classList.add('vditor-menu--current');
+      }, 0);
+    }, true);
+  }
+
 
   // ---- Lightbox (M8)：预览内点击大图全屏查看 ----
+
   var lightbox = null;
   var lightboxImages = [];
   var lightboxIndex = -1;
@@ -1268,6 +1491,7 @@
     if (outlineEl.__mdCleanBound) return;
     outlineEl.__mdCleanBound = true;
     cleanOutlineEmpty();
+    patchOutlineRender();
     var observer = new MutationObserver(function () {
       cleanOutlineEmpty();
       scheduleOutlineSpy();
@@ -1590,6 +1814,460 @@
     observer.observe(toolbar, { attributes: true, attributeFilter: ['class'], subtree: true });
   }
 
+  // Only non-obvious buttons get a caption; the universal markdown symbols
+  // (bold / italic / headings / lists / quote / code / link …) stay icon-only.
+  // Value = max characters kept for a space-less (CJK) label.
+  var TOOLBAR_CAPTIONS = {
+    open: 2, save: 3, theme: 2, lang: 2, outline: 2,
+    fullscreen: 2, preview: 2, focus: 2, images: 2, diagram: 2,
+    export: 2, export2: 2, devtools: 2,
+    'insert-before': 3, 'insert-after': 3, 'code-theme': 4
+  };
+
+  var CAPTION_VERB = /^(insert|toggle|set|show|add|create|edit|switch|document)\s+/i;
+
+  function toolbarCaption(raw, maxChars) {
+    var text = String(raw || '').trim();
+    if (!text) return '';
+    var stripped = text.replace(CAPTION_VERB, '').trim() || text;
+    if (/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(text)) {
+      var cjk = stripped.split(/\s+/)[0] || stripped;
+      return cjk.length > maxChars ? cjk.slice(0, maxChars) + '…' : cjk;
+    }
+    var words = stripped.split(/\s+/).filter(Boolean);
+    // "Insert line before/after" and "Both editor & preview": the direction word
+    // or the leading short word carries more meaning than the first noun.
+    var direction = stripped.match(/\s(before|after)$/i);
+    if (direction) return direction[1];
+    if (words.length > 1 && /^both$/i.test(words[0])) return words[0];
+    var out = words[0] || stripped;
+    if (words[1] && out.length + 1 + words[1].length <= 11) out += ' ' + words[1];
+    if (out.length > 11) out = out.slice(0, 10).trim() + '…';
+    return out;
+  }
+
+  // Tooltips are hover-only and vendor CSS removes them below 520px, so on touch
+  // devices the non-obvious buttons need a visible, short caption.
+  function applyToolbarLabels() {
+    var buttons = document.querySelectorAll('.vditor-toolbar__item > button');
+    for (var i = 0; i < buttons.length; i++) {
+      var button = buttons[i];
+      if (button.getAttribute('data-md-label') === '1') continue;
+      var name = button.getAttribute('data-type') || '';
+      var maxChars = TOOLBAR_CAPTIONS[name];
+      if (!maxChars) {
+        button.setAttribute('data-md-label', '1');
+        continue;
+      }
+      var label = button.getAttribute('aria-label') || button.title || '';
+      var cut = label.search(/[<(（]/);
+      if (cut > 0) label = label.slice(0, cut);
+      var caption = toolbarCaption(label, maxChars);
+      button.setAttribute('data-md-label', '1');
+      if (!caption) continue;
+      var span = document.createElement('span');
+      span.className = 'md-toolbar-label';
+      span.setAttribute('aria-hidden', 'true');
+      span.textContent = caption;
+      button.appendChild(span);
+      button.classList.add('md-has-label');
+    }
+  }
+
+  // ---- Toolbar layout: N rows, each independently scrollable, drag to arrange ----
+  // Vditor has no runtime setToolbar API, so the layout is applied by moving the
+  // existing toolbar items into row containers (same nodes → Vditor's
+  // toolbar.elements references and click handlers stay valid).
+  var MD_TB_LAYOUT_KEY = 'md-toolbar-layout';
+  var currentToolbarRows = null;
+  var tbLayoutEl = null;
+  var tbLayoutRows = null;
+  var tbDrag = null;
+
+  function readToolbarLayout() {
+    var raw = safeStorageGet(MD_TB_LAYOUT_KEY);
+    if (!raw) return null;
+    try {
+      var parsed = JSON.parse(raw);
+      if (!parsed || !Array.isArray(parsed.rows)) return null;
+      var rows = [];
+      for (var i = 0; i < parsed.rows.length; i++) {
+        if (!Array.isArray(parsed.rows[i])) continue;
+        var row = [];
+        for (var j = 0; j < parsed.rows[i].length; j++) {
+          if (typeof parsed.rows[i][j] === 'string' && parsed.rows[i][j]) row.push(parsed.rows[i][j]);
+        }
+        rows.push(row);
+      }
+      return rows.length ? { rows: rows } : null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function writeToolbarLayout(rows) {
+    safeStorageSet(MD_TB_LAYOUT_KEY, JSON.stringify({ rows: rows }));
+  }
+
+  function toolbarParts(toolbar) {
+    if (toolbar.__mdParts) return toolbar.__mdParts;
+    var names = [];
+    var byName = {};
+    var items = toolbar.querySelectorAll('.vditor-toolbar__item');
+    for (var i = 0; i < items.length; i++) {
+      var button = items[i].children[0];
+      var name = button && button.getAttribute ? button.getAttribute('data-type') : null;
+      if (!name) continue;
+      names.push(name);
+      byName[name] = { el: items[i], seps: [] };
+    }
+    var pending = [];
+    var kids = toolbar.children;
+    for (var j = 0; j < kids.length; j++) {
+      var child = kids[j];
+      if (!child.classList) continue;
+      if (child.classList.contains('vditor-toolbar__divider') ||
+          child.classList.contains('vditor-toolbar__br')) {
+        pending.push(child);
+        continue;
+      }
+      if (child.classList.contains('vditor-toolbar__item')) {
+        var b = child.children[0];
+        var n = b && b.getAttribute ? b.getAttribute('data-type') : null;
+        if (n && byName[n]) {
+          byName[n].seps = pending;
+          pending = [];
+        }
+      }
+    }
+    toolbar.__mdParts = { names: names, byName: byName, orphans: pending };
+    return toolbar.__mdParts;
+  }
+
+  function normalizeToolbarRows(parts, input) {
+    var used = {};
+    var rows = [];
+    var source = input && input.length ? input : [parts.names.slice()];
+    for (var i = 0; i < source.length; i++) {
+      var row = [];
+      for (var j = 0; j < source[i].length; j++) {
+        var name = source[i][j];
+        if (!parts.byName[name] || used[name]) continue;
+        used[name] = true;
+        row.push(name);
+      }
+      rows.push(row);
+    }
+    if (!rows.length) rows.push([]);
+    // Buttons the user left in the pool stay hidden, but never hide everything —
+    // that would leave no way back except the topbar entry point.
+    var placed = 0;
+    for (var k = 0; k < rows.length; k++) placed += rows[k].length;
+    if (!placed) rows = [parts.names.slice()];
+    return rows;
+  }
+
+  function applyToolbarLayout() {
+    var editor = vditor && vditor.vditor;
+    var toolbar = editor && editor.toolbar && editor.toolbar.element;
+    if (!toolbar) return;
+    var parts = toolbarParts(toolbar);
+    if (!parts.names.length) return;
+    var stored = readToolbarLayout();
+    var rows = normalizeToolbarRows(parts, stored && stored.rows);
+
+    var host = toolbar.querySelector('.md-toolbar-rows');
+    if (!host) {
+      host = document.createElement('div');
+      host.className = 'md-toolbar-rows';
+    }
+    host.textContent = '';
+    toolbar.appendChild(host);
+
+    var placed = {};
+    for (var r = 0; r < rows.length; r++) {
+      var rowEl = document.createElement('div');
+      rowEl.className = 'md-toolbar-row' + (rows[r].length ? '' : ' md-toolbar-row--empty');
+      rowEl.setAttribute('data-row', String(r));
+      for (var c = 0; c < rows[r].length; c++) {
+        var entry = parts.byName[rows[r][c]];
+        placed[rows[r][c]] = true;
+        for (var s = 0; s < entry.seps.length; s++) {
+          entry.seps[s].style.display = '';
+          rowEl.appendChild(entry.seps[s]);
+        }
+        entry.el.style.display = '';
+        rowEl.appendChild(entry.el);
+      }
+      host.appendChild(rowEl);
+    }
+
+    for (var x = 0; x < parts.names.length; x++) {
+      if (placed[parts.names[x]]) continue;
+      var hidden = parts.byName[parts.names[x]];
+      hidden.el.style.display = 'none';
+      for (var y = 0; y < hidden.seps.length; y++) hidden.seps[y].style.display = 'none';
+    }
+    for (var z = 0; z < parts.orphans.length; z++) parts.orphans[z].style.display = 'none';
+
+    toolbar.classList.add('md-toolbar-layout');
+    currentToolbarRows = rows;
+  }
+
+  function toolbarChipLabel(button, fallback) {
+    var label = (button && button.getAttribute('aria-label')) || fallback;
+    var cut = String(label).search(/[<(（]/);
+    if (cut > 0) label = label.slice(0, cut);
+    return toolbarCaption(label, 10) || fallback;
+  }
+
+  function toolbarChip(parts, name) {
+    var entry = parts.byName[name];
+    var source = entry.el.children[0];
+    var chip = document.createElement('span');
+    chip.className = 'md-tblayout__chip';
+    chip.setAttribute('data-name', name);
+    var svg = source ? source.querySelector('svg') : null;
+    if (svg) chip.appendChild(svg.cloneNode(true));
+    var label = document.createElement('span');
+    label.className = 'md-tblayout__chip-label';
+    label.textContent = toolbarChipLabel(source, name);
+    chip.appendChild(label);
+    return chip;
+  }
+
+  function ensureToolbarLayoutEl() {
+    if (tbLayoutEl) return;
+    tbLayoutEl = document.createElement('div');
+    tbLayoutEl.className = 'md-tblayout';
+    tbLayoutEl.hidden = true;
+    tbLayoutEl.setAttribute('role', 'dialog');
+    tbLayoutEl.setAttribute('aria-modal', 'true');
+    tbLayoutEl.innerHTML =
+      '<div class="md-tblayout__backdrop"></div>' +
+      '<div class="md-tblayout__panel">' +
+        '<div class="md-tblayout__header">' +
+          '<span class="md-tblayout__title" data-i18n="tblayout.title"></span>' +
+          '<button type="button" class="md-tblayout__close" data-act="close" data-i18n="overlay.close"></button>' +
+        '</div>' +
+        '<p class="md-tblayout__hint" data-i18n="tblayout.hint"></p>' +
+        '<div class="md-tblayout__body">' +
+          '<div class="md-tblayout__rows"></div>' +
+          '<div class="md-tblayout__pool-head" data-i18n="tblayout.pool"></div>' +
+          '<div class="md-tblayout__drop md-tblayout__drop--pool" data-drop="pool"></div>' +
+        '</div>' +
+        '<div class="md-tblayout__footer">' +
+          '<button type="button" class="md-tblayout__btn" data-act="add-row" data-i18n="tblayout.addRow"></button>' +
+          '<button type="button" class="md-tblayout__btn" data-act="reset" data-i18n="tblayout.reset"></button>' +
+          '<button type="button" class="md-tblayout__btn md-tblayout__btn--primary" data-act="done" data-i18n="tblayout.done"></button>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(tbLayoutEl);
+    tbLayoutEl.addEventListener('click', onToolbarLayoutClick);
+    tbLayoutEl.addEventListener('pointerdown', onChipPointerDown);
+    if (window.mdI18n) mdI18n.applyI18n();
+  }
+
+  function renderToolbarLayoutEditor() {
+    if (!tbLayoutEl || !vditor || !vditor.vditor) return;
+    var toolbar = vditor.vditor.toolbar && vditor.vditor.toolbar.element;
+    if (!toolbar) return;
+    var parts = toolbarParts(toolbar);
+    var rowsHost = tbLayoutEl.querySelector('.md-tblayout__rows');
+    var pool = tbLayoutEl.querySelector('[data-drop="pool"]');
+    rowsHost.textContent = '';
+    pool.textContent = '';
+
+    var placed = {};
+    for (var r = 0; r < tbLayoutRows.length; r++) {
+      var rowEl = document.createElement('div');
+      rowEl.className = 'md-tblayout__row';
+      var head = document.createElement('div');
+      head.className = 'md-tblayout__row-head';
+      var num = document.createElement('span');
+      num.className = 'md-tblayout__row-num';
+      num.textContent = '#' + (r + 1);
+      head.appendChild(num);
+      var del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'md-tblayout__row-del';
+      del.setAttribute('data-act', 'del-row');
+      del.setAttribute('data-row', String(r));
+      del.textContent = mdI18n.t('tblayout.delRow');
+      head.appendChild(del);
+      rowEl.appendChild(head);
+      var drop = document.createElement('div');
+      drop.className = 'md-tblayout__drop' + (tbLayoutRows[r].length ? '' : ' md-tblayout__drop--empty');
+      drop.setAttribute('data-drop', String(r));
+      for (var c = 0; c < tbLayoutRows[r].length; c++) {
+        placed[tbLayoutRows[r][c]] = true;
+        drop.appendChild(toolbarChip(parts, tbLayoutRows[r][c]));
+      }
+      rowEl.appendChild(drop);
+      rowsHost.appendChild(rowEl);
+    }
+    for (var k = 0; k < parts.names.length; k++) {
+      if (!placed[parts.names[k]]) pool.appendChild(toolbarChip(parts, parts.names[k]));
+    }
+  }
+
+  function commitToolbarLayout() {
+    writeToolbarLayout(tbLayoutRows);
+    applyToolbarLayout();
+    tbLayoutRows = currentToolbarRows.map(function (row) { return row.slice(); });
+    renderToolbarLayoutEditor();
+  }
+
+  function closeToolbarLayoutEditor() {
+    if (!tbLayoutEl) return;
+    tbLayoutEl.hidden = true;
+  }
+
+  function openToolbarLayoutEditor() {
+    var editor = vditor && vditor.vditor;
+    var toolbar = editor && editor.toolbar && editor.toolbar.element;
+    if (!toolbar) return;
+    applyToolbarLayout();
+    ensureToolbarLayoutEl();
+    tbLayoutRows = currentToolbarRows.map(function (row) { return row.slice(); });
+    renderToolbarLayoutEditor();
+    tbLayoutEl.hidden = false;
+  }
+
+  function onToolbarLayoutClick(event) {
+    var target = event.target;
+    if (!target) return;
+    if (target === tbLayoutEl ||
+        (target.classList && target.classList.contains('md-tblayout__backdrop'))) {
+      closeToolbarLayoutEditor();
+      return;
+    }
+    var btn = target.closest ? target.closest('[data-act]') : null;
+    if (!btn) return;
+    var act = btn.getAttribute('data-act');
+    if (act === 'close' || act === 'done') {
+      closeToolbarLayoutEditor();
+    } else if (act === 'add-row') {
+      tbLayoutRows.push([]);
+      commitToolbarLayout();
+    } else if (act === 'reset') {
+      var toolbar = vditor.vditor.toolbar.element;
+      tbLayoutRows = [toolbarParts(toolbar).names.slice()];
+      commitToolbarLayout();
+    } else if (act === 'del-row') {
+      var index = parseInt(btn.getAttribute('data-row'), 10);
+      if (isNaN(index)) return;
+      tbLayoutRows.splice(index, 1);
+      if (!tbLayoutRows.length) tbLayoutRows.push([]);
+      commitToolbarLayout();
+    }
+  }
+
+  function dropTargetAt(x, y) {
+    var el = document.elementFromPoint(x, y);
+    var drop = el && el.closest ? el.closest('[data-drop]') : null;
+    if (!drop || !tbLayoutEl.contains(drop)) return null;
+    var key = drop.getAttribute('data-drop');
+    if (key === 'pool') return { drop: 'pool' };
+    var rowIndex = parseInt(key, 10);
+    if (isNaN(rowIndex)) return null;
+    var before = null;
+    var chips = drop.querySelectorAll('.md-tblayout__chip');
+    for (var i = 0; i < chips.length; i++) {
+      var rect = chips[i].getBoundingClientRect();
+      if (x < rect.left + rect.width / 2) {
+        before = chips[i].getAttribute('data-name');
+        break;
+      }
+    }
+    return { drop: 'row', row: rowIndex, before: before };
+  }
+
+  function onChipPointerDown(event) {
+    var chip = event.target && event.target.closest ? event.target.closest('.md-tblayout__chip') : null;
+    if (!chip) return;
+    var name = chip.getAttribute('data-name');
+    if (!name) return;
+    event.preventDefault();
+    var rect = chip.getBoundingClientRect();
+    tbDrag = {
+      name: name,
+      ghost: null,
+      offsetX: event.clientX - rect.left,
+      offsetY: event.clientY - rect.top,
+      startX: event.clientX,
+      startY: event.clientY
+    };
+    document.addEventListener('pointermove', onChipPointerMove, true);
+    document.addEventListener('pointerup', onChipPointerUp, true);
+    document.addEventListener('pointercancel', onChipPointerUp, true);
+  }
+
+  function onChipPointerMove(event) {
+    if (!tbDrag) return;
+    if (!tbDrag.ghost) {
+      if (Math.abs(event.clientX - tbDrag.startX) < 5 &&
+          Math.abs(event.clientY - tbDrag.startY) < 5) return;
+      var chips = tbLayoutEl.querySelectorAll('.md-tblayout__chip');
+      for (var i = 0; i < chips.length; i++) {
+        if (chips[i].getAttribute('data-name') === tbDrag.name) {
+          tbDrag.ghost = chips[i].cloneNode(true);
+          break;
+        }
+      }
+      if (tbDrag.ghost) {
+        tbDrag.ghost.classList.add('md-tblayout__ghost');
+        document.body.appendChild(tbDrag.ghost);
+      }
+    }
+    event.preventDefault();
+    if (tbDrag.ghost) {
+      tbDrag.ghost.style.left = (event.clientX - tbDrag.offsetX) + 'px';
+      tbDrag.ghost.style.top = (event.clientY - tbDrag.offsetY) + 'px';
+    }
+    var target = dropTargetAt(event.clientX, event.clientY);
+    var drops = tbLayoutEl.querySelectorAll('[data-drop]');
+    for (var d = 0; d < drops.length; d++) drops[d].classList.remove('is-drop-over');
+    if (target && target.drop !== 'pool') {
+      var hit = tbLayoutEl.querySelector('[data-drop="' + target.row + '"]');
+      if (hit) hit.classList.add('is-drop-over');
+    } else if (target && target.drop === 'pool') {
+      var poolEl = tbLayoutEl.querySelector('[data-drop="pool"]');
+      if (poolEl) poolEl.classList.add('is-drop-over');
+    }
+  }
+
+  function onChipPointerUp(event) {
+    document.removeEventListener('pointermove', onChipPointerMove, true);
+    document.removeEventListener('pointerup', onChipPointerUp, true);
+    document.removeEventListener('pointercancel', onChipPointerUp, true);
+    var drag = tbDrag;
+    tbDrag = null;
+    if (!drag) return;
+    if (drag.ghost && drag.ghost.parentNode) drag.ghost.parentNode.removeChild(drag.ghost);
+    var drops = tbLayoutEl.querySelectorAll('[data-drop]');
+    for (var d = 0; d < drops.length; d++) drops[d].classList.remove('is-drop-over');
+    if (!drag.ghost) return;
+    var target = dropTargetAt(event.clientX, event.clientY);
+    if (!target) return;
+    for (var i = 0; i < tbLayoutRows.length; i++) {
+      var at = tbLayoutRows[i].indexOf(drag.name);
+      if (at !== -1) tbLayoutRows[i].splice(at, 1);
+    }
+    if (target.drop !== 'pool') {
+      var row = tbLayoutRows[target.row];
+      if (row) {
+        var insertAt = row.length;
+        if (target.before) {
+          var beforeAt = row.indexOf(target.before);
+          if (beforeAt !== -1) insertAt = beforeAt;
+        }
+        row.splice(insertAt, 0, drag.name);
+      }
+    }
+    commitToolbarLayout();
+  }
+
   var draftPromise = readDraft().catch(function (err) {
     setSaveStatus(mdI18n.t('storage.unavailable'), true, 'error');
     log('storage', 'Draft read failed', err);
@@ -1608,7 +2286,7 @@
       rtl: mdI18n.isRTL(),
       value: initialValue,
       placeholder: mdI18n.t('placeholder'),
-      height: '100vh',
+      height: (window.CSS && CSS.supports && CSS.supports('height', '100dvh')) ? '100dvh' : '100vh',
       cache: { enable: false },
       counter: { enable: true },
       outline: { enable: true, position: 'left' },
@@ -1623,7 +2301,6 @@
           }
         ]
       },
-      typewriterMode: typewriterMode,
       preview: {
         maxWidth: 4096,
         theme: { current: effectiveInit, list: {} },
@@ -1766,22 +2443,10 @@
         '|',
         'outline', 'fullscreen',
         {
-          name: 'typewriter',
-          tip: mdI18n.t('toolbar.typewriter'),
-          icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="4" y1="12" x2="8" y2="12"/><line x1="16" y1="12" x2="20" y2="12"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>',
-          click: toggleTypewriter
-        },
-        {
           name: 'focus',
           tip: mdI18n.t('toolbar.focus'),
           icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 1v4M12 19v4M4.22 4.22l2.83 2.83M16.95 16.95l2.83 2.83M1 12h4M19 12h4M4.22 19.78l2.83-2.83M16.95 7.05l2.83-2.83"/></svg>',
           click: toggleFocusMode
-        },
-        {
-          name: 'spellcheck',
-          tip: mdI18n.t('toolbar.spellcheck'),
-          icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 20h6M6 20V8M6 8c-1-2-2-2-4 0M2 12h4M18 2l4 4-8 10-4 0 2-4z"/></svg>',
-          click: toggleSpellcheck
         },
         {
           name: 'images',
@@ -1914,15 +2579,20 @@
         a11yPanelButtons();
         a11yHintMenu();
         a11yToolbarDisabled();
-        applySpellcheck();
+        applyToolbarLabels();
+        applyToolbarLayout();
+        bindToolbarSubmenus();
+        bindFormatToggles();
         bindOutlineCleaner();
+        patchOutlineRender();
         applyFocusHighlight();
         updateFocusButton();
+        if (focusMode) bindFocusObserver();
         var chromeObserver = new MutationObserver(function () {
           renderModeLang();
+          applyToolbarLabels();
           updateStatusVisibility();
           scheduleOutlineSpy();
-          scheduleSpellcheck();
         });
         chromeObserver.observe(document.getElementById('vditor'), {
           attributes: true,
@@ -1936,8 +2606,6 @@
         }
         updateOutlineSpy();
         applyTheme(theme);
-        applyTypewriterPosition();
-        updateTypewriterButton();
         if (window.MDFormatBar && window.MDFormatBar.attach) {
           window.MDFormatBar.attach(vditor);
         }
@@ -2008,6 +2676,70 @@
     return new Vditor('vditor', vditorOptions);
   }
 
+  // The toolbar is a horizontal scroll container, which clips Vditor's
+  // absolutely positioned submenus (emoji / headings / diagram / export…).
+  // Instead of reflowing the toolbar into several rows we lift the open submenu
+  // to a fixed position under its own button — no layout shift, no clipping.
+  function bindToolbarSubmenus() {
+    var toolbar = document.querySelector('.vditor-toolbar');
+    if (!toolbar || toolbar.getAttribute('data-md-submenu-guard') === '1') return;
+    toolbar.setAttribute('data-md-submenu-guard', '1');
+    var subs = Array.prototype.slice.call(
+      toolbar.querySelectorAll('.vditor-panel, .vditor-hint')
+    );
+    if (!subs.length) return;
+
+    var place = function (sub, left, top) {
+      if (sub.style.position !== 'fixed') sub.style.position = 'fixed';
+      var l = left + 'px';
+      var t = top + 'px';
+      if (sub.style.left !== l) sub.style.left = l;
+      if (sub.style.top !== t) sub.style.top = t;
+      if (sub.style.right !== 'auto') sub.style.right = 'auto';
+      if (sub.style.zIndex !== '400') sub.style.zIndex = '400';
+      if (!sub.classList.contains('md-submenu-fixed')) sub.classList.add('md-submenu-fixed');
+    };
+
+    var unplace = function (sub) {
+      if (!sub.style.position) return;
+      sub.style.position = '';
+      sub.style.left = '';
+      sub.style.top = '';
+      sub.style.right = '';
+      sub.style.zIndex = '';
+      sub.classList.remove('md-submenu-fixed');
+    };
+
+    var sync = function () {
+      for (var i = 0; i < subs.length; i++) {
+        var sub = subs[i];
+        if (getComputedStyle(sub).display === 'none') {
+          unplace(sub);
+          continue;
+        }
+        var item = sub.closest ? sub.closest('.vditor-toolbar__item') : null;
+        var button = item ? item.querySelector('button') : null;
+        if (!button) continue;
+        var rect = button.getBoundingClientRect();
+        var width = sub.offsetWidth;
+        var height = sub.offsetHeight;
+        var left = Math.max(6, Math.min(rect.left, window.innerWidth - width - 6));
+        var top = rect.bottom + 4;
+        if (top + height > window.innerHeight - 6) {
+          top = Math.max(6, rect.top - height - 4);
+        }
+        place(sub, left, top);
+      }
+    };
+
+    var observer = new MutationObserver(sync);
+    for (var j = 0; j < subs.length; j++) {
+      observer.observe(subs[j], { attributes: true, attributeFilter: ['style', 'class'] });
+    }
+    window.addEventListener('resize', sync);
+    sync();
+  }
+
   function nextLang() {
     var index = LANG_CYCLE.indexOf(mdI18n.lang);
     return LANG_CYCLE[(index + 1) % LANG_CYCLE.length];
@@ -2058,6 +2790,14 @@
         if (data.pageWidth !== undefined && data.pageWidth !== null) {
           pageWidth = String(data.pageWidth);
           applyPageWidth(pageWidth);
+        }
+      } else if (data.type === 'invoke') {
+        if (data.action === 'find-replace' || data.action === 'find-replace-toggle') {
+          if (window.MDFindReplace) window.MDFindReplace.toggle(false);
+        } else if (data.action === 'help') {
+          toggleShortcutOverlay();
+        } else if (data.action === 'toolbar-layout') {
+          openToolbarLayoutEditor();
         }
       } else if (data.type === 'requestSave') {
         if (!vditor) {
@@ -2152,7 +2892,7 @@
     var editor = vditor.vditor;
     var toolbar = editor.options.toolbar;
     if (!toolbar) return;
-    var customNames = { open: 1, save: 1, pagewidth: 1, theme: 1, typewriter: 1, diagram: 1, lang: 1, export2: 1 };
+    var customNames = { open: 1, save: 1, pagewidth: 1, theme: 1, diagram: 1, lang: 1, export2: 1 };
     var toolbarCategories = {
       emoji: 'insert', headings: 'format', bold: 'format', italic: 'format',
       strike: 'format', link: 'insert', list: 'format', 'ordered-list': 'format',
@@ -2308,14 +3048,6 @@
       run: function () { toggleFocusMode(); }
     });
     window.MD_ACTIONS.register({
-      id: 'app.spellcheck',
-      label: mdI18n.t('toolbar.spellcheck'),
-      category: 'settings',
-      shortcut: '',
-      keywords: ['spellcheck', 'spelling', mdI18n.t('toolbar.spellcheck')],
-      run: function () { toggleSpellcheck(); }
-    });
-    window.MD_ACTIONS.register({
       id: 'doc.images',
       label: mdI18n.t('toolbar.images'),
       category: 'view',
@@ -2358,8 +3090,12 @@
     if (event.key === 'ArrowRight') { event.preventDefault(); stepLightbox(1); return; }
   }, true);
 
-  document.addEventListener('selectionchange', scheduleFocusHighlight);
-  document.addEventListener('keyup', scheduleFocusHighlight);
+  document.addEventListener('selectionchange', function () {
+    scheduleFocusHighlight();
+  });
+  document.addEventListener('keyup', function () {
+    scheduleFocusHighlight();
+  });
   document.addEventListener('mousedown', function (event) {
     if (imageBar && !imageBar.hidden && !imageBar.contains(event.target)) hideImageBar();
   }, true);
@@ -2408,6 +3144,10 @@
 
   document.addEventListener('selectionchange', scheduleFormatBar);
   document.addEventListener('mouseup', scheduleFormatBar);
+  document.addEventListener('touchend', scheduleFormatBar);
+  document.addEventListener('pointerup', function (event) {
+    if (event.pointerType && event.pointerType !== 'mouse') scheduleFormatBar();
+  });
 
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'hidden') flushDraft();

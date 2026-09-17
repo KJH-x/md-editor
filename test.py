@@ -18,6 +18,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 
+# Service worker cache version. Bump this (and sw.js VER) whenever precached
+# shell assets change, otherwise returning PWA clients keep stale CSS/JS.
+EXPECTED_SW_VER = 6
+
 REQUIRED_FILES = [
     "index.html",
     "vditor-shell.html",
@@ -92,7 +96,6 @@ JS_REQUIRED_PATTERNS = {
     "requestDocsPanel forward": r"requestDocsPanel",
     "requestHistory forward": r"requestHistory",
     "focus mode": r"md-focus-mode",
-    "spellcheck toggle": r"spellcheckEnabled",
     "lightbox": r"md-lightbox",
     "image index panel": r"md-images",
     "outline empty-title cleaner": r"cleanOutlineEmpty",
@@ -464,11 +467,11 @@ def validate():
             errors.append("SW: sw.js must not use import")
         else:
             print(f"  {green(chr(0x2713))} no ESM import")
-        if re.search(r"const\s+VER\s*=\s*2\b", sw):
-            print(f"  {green(chr(0x2713))} VER == 2")
+        if re.search(r"const\s+VER\s*=\s*%d\b" % EXPECTED_SW_VER, sw):
+            print(f"  {green(chr(0x2713))} VER == {EXPECTED_SW_VER}")
         else:
-            print(f"  {red(chr(0x2717))} VER == 2")
-            errors.append("SW: VER must be 2")
+            print(f"  {red(chr(0x2717))} VER == {EXPECTED_SW_VER}")
+            errors.append(f"SW: VER must be {EXPECTED_SW_VER}")
         precache_section = re.search(r"const\s+PRECACHE\s*=\s*\[(.*?)\]", sw, re.S)
         if precache_section:
             paths = re.findall(r"['\"]([^'\"]+)['\"]", precache_section.group(1))
@@ -702,7 +705,7 @@ def validate():
         "image.panelTitle", "image.panelEmpty", "image.locate", "image.dim",
         "image.unknown", "image.lightboxLabel", "image.lightboxPrev",
         "image.lightboxNext", "image.lightboxClose",
-        "toolbar.focus", "toolbar.spellcheck", "spellcheck.on", "spellcheck.off",
+        "toolbar.focus",
     ]
     for code in i18n_codes:
         p = ROOT / f"js/i18n/{code}.js"

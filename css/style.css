@@ -63,6 +63,7 @@ body {
 
 #vditor {
   height: 100vh;
+  height: 100dvh;
 }
 
 /* ---- Vditor root + chrome theme ---- */
@@ -1205,10 +1206,44 @@ html[dir="rtl"] .vditor-reset blockquote.callout--danger {
   display: none !important;
 }
 
+.md-find-replace__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
+.md-find-replace__head .md-find-replace__title {
+  margin: 0;
+}
+
 .md-find-replace__title {
   margin: 0 0 8px;
   font-size: 13px;
   font-weight: 600;
+}
+
+.md-find-replace__close {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--md-border);
+  border-radius: 6px;
+  background: var(--md-toolbar-bg);
+  color: var(--md-text);
+  font: 12px/1 var(--md-font);
+  cursor: pointer;
+}
+
+.md-find-replace__close:hover {
+  color: var(--md-icon-hover);
+  background-color: var(--md-icon-hover-bg);
+}
+
+.md-find-replace__close:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--md-accent) 55%, transparent);
+  outline-offset: 1px;
 }
 
 .md-find-replace__row {
@@ -1524,6 +1559,8 @@ body.shell {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  height: 100dvh;
+  box-sizing: border-box;
   overflow: hidden;
 }
 
@@ -1541,19 +1578,24 @@ body.shell {
 }
 
 .shell-brand {
+  min-width: 0;
+  overflow: hidden;
   font: 600 13px/1 var(--md-font);
   color: var(--md-icon);
   letter-spacing: 0.02em;
   white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 #new-tab {
+  flex: 0 0 auto;
   padding: 5px 12px;
   border: 1px solid var(--md-border);
   border-radius: 6px;
   background: var(--md-panel-bg);
   color: var(--md-text);
   font: 13px/1 var(--md-font);
+  white-space: nowrap;
   cursor: pointer;
   transition: color 0.14s ease, background-color 0.14s ease;
 }
@@ -1569,6 +1611,7 @@ body.shell {
 }
 
 #tab-count {
+  flex: 0 0 auto;
   font: 12px/1 var(--md-font);
   color: var(--md-muted);
 }
@@ -1719,23 +1762,28 @@ body.shell #statusbar {
 
 /* ---- Docs library panel (M3) ---- */
 
-#docs-toggle {
+#docs-toggle,
+#more-toggle {
+  flex: 0 0 auto;
   padding: 5px 12px;
   border: 1px solid var(--md-border);
   border-radius: 6px;
   background: var(--md-panel-bg);
   color: var(--md-text);
   font: 13px/1 var(--md-font);
+  white-space: nowrap;
   cursor: pointer;
   transition: color 0.14s ease, background-color 0.14s ease;
 }
 
-#docs-toggle:hover {
+#docs-toggle:hover,
+#more-toggle:hover {
   color: var(--md-icon-hover);
   background-color: var(--md-icon-hover-bg);
 }
 
-#docs-toggle:focus-visible {
+#docs-toggle:focus-visible,
+#more-toggle:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--md-accent) 55%, transparent);
   outline-offset: 2px;
 }
@@ -2132,5 +2180,509 @@ body.shell #statusbar {
   .md-history__panel { width: 100%; }
   .md-history__list { width: 40%; }
   .md-images__thumb { width: 56px; height: 56px; }
+}
+
+/* ==========================================================================
+   Mobile & touch adaptations
+   ========================================================================== */
+
+/* Safe-area insets (notch / home indicator / rounded corners) */
+body.shell {
+  padding-top: env(safe-area-inset-top);
+  padding-right: env(safe-area-inset-right);
+  padding-bottom: env(safe-area-inset-bottom);
+  padding-left: env(safe-area-inset-left);
+}
+
+/* Dynamic viewport height where supported (mobile URL bar) */
+@supports (height: 100dvh) {
+  #vditor,
+  body.shell {
+    height: 100dvh;
+  }
+}
+
+#topbar {
+  padding-left: max(12px, env(safe-area-inset-left));
+  padding-right: max(12px, env(safe-area-inset-right));
+}
+
+#statusbar {
+  bottom: max(8px, env(safe-area-inset-bottom));
+}
+
+/* Coarse pointer (touch): comfortable targets, no tap flash, no double-tap zoom */
+@media (pointer: coarse) {
+  a, button, input, select, textarea, [role="button"],
+  .md-palette__item, .md-docs-panel__item, .md-history__item {
+    touch-action: manipulation;
+  }
+
+  #new-tab, #docs-toggle, #more-toggle,
+  .md-modal__btn, .shortcut-overlay__close,
+  .md-docs-panel__btn, .md-history__btn, .md-images__btn,
+  .md-find-replace__btn, .md-imagebar__btn {
+    min-height: 44px;
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+
+  .md-docs-panel__close, .md-history__close, .md-images__close,
+  .md-find-replace__close {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .md-formatbar__btn {
+    width: 40px;
+    height: 40px;
+  }
+
+  .md-palette__item,
+  .md-docs-panel__item,
+  .md-history__item {
+    padding-top: 12px;
+    padding-bottom: 12px;
+  }
+
+  .md-tab-add { width: 40px; height: 40px; }
+  .md-lightbox__close { width: 48px; height: 48px; }
+
+  #topbar, #statusbar, .md-tab-add, .dv-tab {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
+/* The overflow "More" entry point is only needed where Ctrl+K is unavailable */
+@media (min-width: 641px) and (pointer: fine) {
+  #more-toggle { display: none; }
+}
+
+/* Phone layout */
+@media (max-width: 640px) {
+  /* Topbar: one scrollable row so controls are never clipped */
+  #topbar {
+    flex: 0 0 48px;
+    gap: 8px;
+    padding: 0 10px;
+    padding-left: max(10px, env(safe-area-inset-left));
+    padding-right: max(10px, env(safe-area-inset-right));
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  #topbar::-webkit-scrollbar { display: none; }
+
+  .shell-brand { display: none; }
+
+  #new-tab, #docs-toggle, #more-toggle {
+    flex: 0 0 auto;
+    min-height: 36px;
+    padding: 0 14px;
+    font-size: 14px;
+    white-space: nowrap;
+  }
+
+  #tab-count {
+    flex: 0 0 auto;
+    margin-left: auto;
+  }
+
+  /* Docs panel hugs the taller topbar and respects the notch */
+  .md-docs-panel {
+    inset-block: calc(48px + env(safe-area-inset-top)) 0;
+    width: min(360px, 92vw);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  /* Statusbar: override body.shell specificity that defeated the 640px rule */
+  body.shell #statusbar {
+    max-width: calc(100vw - 24px);
+  }
+
+  /* Toolbar: single horizontally scrollable strip instead of many wrapped rows */
+  .vditor-toolbar {
+    flex-wrap: nowrap !important;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding: 0 4px !important;
+  }
+
+  .vditor-toolbar::-webkit-scrollbar { display: none; }
+  .vditor-toolbar__item { flex: 0 0 auto; }
+  .vditor-toolbar__item .vditor-tooltipped { width: 40px; margin: 0; }
+  .vditor-toolbar__divider { flex: 0 0 auto; }
+
+  .vditor-wysiwyg .vditor-reset,
+  .vditor-ir .vditor-reset,
+  .vditor-sv.vditor-reset {
+    padding: 16px 16px !important;
+  }
+
+  /* Command palette becomes a bottom sheet within thumb reach */
+  .md-palette {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .md-palette__panel {
+    width: 100%;
+    max-height: 72dvh;
+    border-radius: 14px 14px 0 0;
+    border-bottom: 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .md-palette__input { font-size: 16px; }
+
+  /* Find & replace: full-width sheet anchored under the topbar */
+  #md-find-replace {
+    top: calc(56px + env(safe-area-inset-top));
+    left: 10px;
+    right: 10px;
+    width: auto;
+  }
+
+  /* Keep floating bars on screen */
+  #md-formatbar,
+  .md-imagebar {
+    max-width: calc(100vw - 16px);
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  /* Dialogs fill the width; 16px inputs avoid iOS focus zoom */
+  .md-modal-backdrop { padding: 16px; }
+  .md-modal {
+    width: 100%;
+    max-height: calc(100dvh - 32px);
+  }
+
+  .md-modal__input,
+  .md-find-replace__input,
+  .md-docs-panel__search { font-size: 16px; }
+
+  /* Lightbox arrows stay clear of the edges */
+  .md-lightbox__nav { width: 40px; height: 40px; font-size: 20px; }
+  .md-lightbox__nav--prev { inset-inline-start: 8px; }
+  .md-lightbox__nav--next { inset-inline-end: 8px; }
+}
+
+/* Very narrow phones */
+@media (max-width: 380px) {
+  #new-tab, #docs-toggle, #more-toggle { padding: 0 10px; font-size: 13px; }
+  .md-docs-panel { width: 100vw; }
+  .md-history__list { width: 45%; }
+}
+
+/* Toolbar must never wrap into a wall of rows on phones / tablets / narrow
+   windows. One compact row that scrolls horizontally (source-order wins over
+   the earlier wrapping rules). Desktop widths keep the default float layout. */
+@media (max-width: 1150px) {
+  .vditor-toolbar {
+    display: flex;
+    flex-wrap: nowrap !important;
+    align-items: center;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .vditor-toolbar::-webkit-scrollbar { display: none; }
+  .vditor-toolbar__item { float: none; flex: 0 0 auto; }
+  .vditor-toolbar__divider { flex: 0 0 auto; }
+}
+
+/* Vditor adds 12px of horizontal padding per item below 520px, which inflates
+   the whole strip. Keep the buttons tight instead. */
+@media (max-width: 520px) {
+  .vditor-toolbar__item {
+    padding: 0;
+  }
+}
+
+/* Captions: tooltips are hover-only and vendor CSS removes them below 520px.
+   Only the non-obvious buttons get a short caption; standard markdown symbols
+   stay icon-only. */
+.md-toolbar-label {
+  display: none;
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+  .vditor-toolbar__item .vditor-tooltipped {
+    width: 30px;
+    height: 36px;
+    min-width: 0;
+    min-height: 0;
+    flex-direction: row;
+    padding: 0;
+    margin: 4px 0;
+  }
+
+  .vditor-toolbar__item .vditor-tooltipped.md-has-label {
+    width: auto;
+    min-width: 34px;
+    max-width: 64px;
+    height: auto;
+    min-height: 42px;
+    flex-direction: column;
+    gap: 1px;
+    padding: 4px 4px 3px;
+  }
+
+  .md-toolbar-label {
+    display: block;
+    max-width: 58px;
+    overflow: hidden;
+    font-size: 9px;
+    line-height: 1.05;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    opacity: 0.85;
+  }
+}
+
+/* A fixed-positioned toolbar submenu is detached from its button, so the little
+   arrow no longer points at anything. */
+.md-submenu-fixed::before {
+  display: none !important;
+}
+
+/* ---- Toolbar layout: N rows, each independently scrollable ---- */
+
+.vditor-toolbar.md-toolbar-layout {
+  display: block !important;
+  flex-wrap: wrap !important;
+  overflow: visible !important;
+  padding: 0 !important;
+}
+
+.md-toolbar-rows {
+  display: block;
+}
+
+.md-toolbar-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding: 0 8px;
+}
+
+.md-toolbar-row::-webkit-scrollbar {
+  display: none;
+}
+
+.md-toolbar-row + .md-toolbar-row {
+  border-top: 1px solid var(--md-border);
+}
+
+.md-toolbar-row--empty {
+  min-height: 10px;
+}
+
+/* ---- Toolbar layout editor ---- */
+
+.md-tblayout {
+  position: fixed;
+  inset: 0;
+  z-index: 320;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.md-tblayout[hidden] {
+  display: none;
+}
+
+.md-tblayout__backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+}
+
+.md-tblayout__panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(680px, calc(100vw - 32px));
+  max-height: min(84vh, calc(100vh - 32px));
+  border: 1px solid var(--md-border);
+  border-radius: var(--md-radius);
+  background: var(--md-panel-bg);
+  color: var(--md-text);
+  box-shadow: var(--md-shadow);
+  overflow: hidden;
+}
+
+.md-tblayout__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--md-border);
+}
+
+.md-tblayout__title {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.md-tblayout__close,
+.md-tblayout__btn,
+.md-tblayout__row-del {
+  border: 1px solid var(--md-border);
+  border-radius: 6px;
+  padding: 6px 12px;
+  background: var(--md-toolbar-bg);
+  color: var(--md-text);
+  font: 13px/1 var(--md-font);
+  cursor: pointer;
+}
+
+.md-tblayout__close:hover,
+.md-tblayout__btn:hover,
+.md-tblayout__row-del:hover {
+  color: var(--md-icon-hover);
+  background-color: var(--md-icon-hover-bg);
+}
+
+.md-tblayout__hint {
+  margin: 0;
+  padding: 10px 18px 0;
+  font-size: 12px;
+  color: var(--md-muted);
+}
+
+.md-tblayout__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 18px;
+}
+
+.md-tblayout__row {
+  margin-bottom: 10px;
+}
+
+.md-tblayout__row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.md-tblayout__row-num {
+  font: 600 12px/1 var(--md-font);
+  color: var(--md-muted);
+}
+
+.md-tblayout__row-del {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.md-tblayout__drop {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 46px;
+  padding: 6px;
+  border: 1px dashed var(--md-border);
+  border-radius: 8px;
+  background: var(--md-content-bg);
+}
+
+.md-tblayout__drop.is-drop-over {
+  border-color: var(--md-accent);
+  background: var(--md-accent-bg);
+}
+
+.md-tblayout__pool-head {
+  margin: 14px 0 6px;
+  font: 600 12px/1 var(--md-font);
+  color: var(--md-muted);
+}
+
+.md-tblayout__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border: 1px solid var(--md-border);
+  border-radius: 999px;
+  background: var(--md-toolbar-bg);
+  font: 12px/1 var(--md-font);
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+.md-tblayout__chip svg {
+  width: 14px;
+  height: 14px;
+}
+
+.md-tblayout__chip-label {
+  max-width: 90px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.md-tblayout__ghost {
+  position: fixed;
+  z-index: 400;
+  pointer-events: none;
+  opacity: 0.85;
+  box-shadow: var(--md-shadow);
+}
+
+.md-tblayout__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--md-border);
+}
+
+.md-tblayout__btn--primary {
+  border-color: var(--md-accent);
+  background: var(--md-accent);
+  color: #ffffff;
+}
+
+.md-tblayout__btn--primary:hover {
+  background: color-mix(in srgb, var(--md-accent) 85%, #000);
+  border-color: color-mix(in srgb, var(--md-accent) 85%, #000);
+  color: #ffffff;
+}
+
+@media (max-width: 640px) {
+  .md-tblayout__panel {
+    width: 100%;
+    max-height: 100dvh;
+    border-radius: 0;
+  }
+
+  .md-tblayout__close,
+  .md-tblayout__btn,
+  .md-tblayout__row-del {
+    min-height: 40px;
+  }
 }
 

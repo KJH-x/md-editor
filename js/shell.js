@@ -102,6 +102,23 @@ function broadcastToAll(message) {
   });
 }
 
+function isCoarsePointer() {
+  return !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+}
+
+function activeEntry() {
+  if (!dockview) return null;
+  var panel = dockview.api.activePanel;
+  return panel ? tabs.get(panel.id) : null;
+}
+
+function postToActive(message) {
+  var entry = activeEntry();
+  if (!entry) return false;
+  postToEntry(entry, message);
+  return true;
+}
+
 var conflictSource = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
 var conflictChannel = null;
 if ('BroadcastChannel' in window) {
@@ -272,6 +289,7 @@ function initDockview() {
     singleTabMode: 'fullwidth',
     defaultRenderer: 'always',
     disableFloatingGroups: true,
+    disableDnd: isCoarsePointer(),
     tabGroupAccent: 'off',
     noPanelsOverlay: 'emptyGroup'
   });
@@ -1184,6 +1202,12 @@ function registerActions() {
   registerAction('docs.snapshot', mdI18n.t('history.snapshot'), 'file', '',
     ['snapshot', 'version', 'checkpoint', mdI18n.t('history.snapshot')],
     function () { snapshotActiveDoc(); });
+  registerAction('editor.find', mdI18n.t('action.findReplace'), 'edit', 'Ctrl+F',
+    ['find', 'replace', mdI18n.t('action.findReplace')],
+    function () { postToActive({ type: 'invoke', action: 'find-replace-toggle' }); });
+  registerAction('shell.toolbarLayout', mdI18n.t('tblayout.title'), 'settings', '',
+    ['toolbar', 'layout', 'rows', mdI18n.t('tblayout.title')],
+    function () { openToolbarLayout(); });
   registerAction('shell.pagewidth', mdI18n.t('shell.pagewidth'), 'settings', '',
     ['page width', mdI18n.t('shell.pagewidth')], function () { promptPageWidth(); });
   registerAction('shell.theme', mdI18n.t('action.theme.cycle'), 'settings', '',
@@ -1358,6 +1382,10 @@ function openDocsPicker() {
   window.MDDocsPanel.focusSearch();
 }
 
+function openToolbarLayout() {
+  postToActive({ type: 'invoke', action: 'toolbar-layout' });
+}
+
 var shellObserverTimer = null;
 
 function bindTabInteractions() {
@@ -1398,6 +1426,16 @@ function boot() {
   var docsToggleBtn = el('docs-toggle');
   if (docsToggleBtn) docsToggleBtn.addEventListener('click', function () {
     if (window.MDDocsPanel) window.MDDocsPanel.toggle();
+  });
+
+  var moreToggleBtn = el('more-toggle');
+  if (moreToggleBtn) moreToggleBtn.addEventListener('click', function () {
+    if (window.MDCommandPalette) window.MDCommandPalette.toggle();
+  });
+
+  var toolbarToggleBtn = el('toolbar-toggle');
+  if (toolbarToggleBtn) toolbarToggleBtn.addEventListener('click', function () {
+    openToolbarLayout();
   });
 
   var docsPromise = window.MDStore.migrateLegacy()

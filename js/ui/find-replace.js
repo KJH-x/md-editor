@@ -324,7 +324,10 @@
     panelEl.setAttribute('role', 'dialog');
     panelEl.setAttribute('aria-modal', 'false');
     panelEl.innerHTML =
+      '<div class="md-find-replace__head">' +
       '<div class="md-find-replace__title" data-i18n="find.title"></div>' +
+      '<button type="button" class="md-find-replace__close" id="md-find-replace-close" data-i18n="overlay.close"></button>' +
+      '</div>' +
       '<div class="md-find-replace__row">' +
       '<input class="md-find-replace__input" id="md-find-replace-find" type="text" spellcheck="false" data-i18n-placeholder="find.placeholder">' +
       '</div>' +
@@ -351,6 +354,9 @@
     replaceAllBtn = panelEl.querySelector('#md-find-replace-all');
     prevBtn = panelEl.querySelector('#md-find-replace-prev');
     nextBtn = panelEl.querySelector('#md-find-replace-next');
+
+    var closeBtn = panelEl.querySelector('#md-find-replace-close');
+    if (closeBtn) closeBtn.addEventListener('click', function () { close(); });
 
     findInput.addEventListener('input', function () {
       currentIndex = -1;
