@@ -12,7 +12,7 @@
 Vditor 是 B3log 开源的一款浏览器端 Markdown 编辑器，三种模式：
 
 | 模式 | 说明 |
-|------|------|
+| ------ | ------ |
 | WYSIWYG | 所见即所得（富文本编辑，不显示源码） |
 | IR | 即时渲染（类 Typora：左侧 Markdown 纯文本源码 + 右侧实时渲染预览） |
 | SV | 分屏预览（左侧源码编辑器 + 右侧预览面板） |
@@ -30,7 +30,7 @@ Vditor 是 B3log 开源的一款浏览器端 Markdown 编辑器，三种模式�
 
 **Demo 资源**：官方在 `Vanessa219/b3log-index` 仓库中维护了完整的 HTML Demo，位于 `src/vditor/demo/` 目录，共 32 个 HTML 文件：
 
-```
+```text
 src/vditor/demo/
 ├── index.html                    ← Demo 导航页
 ├── markdown/                     ← 示例 Markdown 文件
@@ -72,7 +72,7 @@ src/vditor/demo/
 
 通过 DOM 分析确认该页面使用的是 **IR 模式（即时渲染）**。证据：
 
-```
+```text
 hasIr: true        ← IR 模式 DOM 元素存在
 hasEditor: true    ← TEXTAREA 源码编辑器存在
 hasOutline: true   ← 大纲面板存在
@@ -101,6 +101,7 @@ editorTag: TEXTAREA
 直接利用官方已有 Demo，稍作修改作为独立编辑器网站。
 
 **步骤**：
+
 1. 克隆 `Vanessa219/b3log-index` 仓库
 2. 提取 `src/vditor/` 目录及 `src/css/`、`src/images/` 等依赖
 3. 创建自定义 `index.html` 作为默认首页（IR 模式 + 大纲）
@@ -109,7 +110,8 @@ editorTag: TEXTAREA
 6. 部署到 Cloudflare Pages（`md.nslc.top`）
 
 **目录结构**：
-```
+
+```text
 md-editor/
 ├── index.html                    ← 主编辑器页（IR 模式 + 大纲 + 完整工具栏）
 ├── demo/
@@ -242,6 +244,7 @@ const vditor = new Vditor('vditor', {
 ## 五、域名绑定
 
 `md.nslc.top` 需要：
+
 1. Cloudflare DNS 添加 A 记录 → 服务器 IP（10.56.47.6）
 2. Caddy 配置（参照 `files.nslc.top` 模式，SSL 由 Posh-ACME 获取）
 3. 或部署到 Cloudflare Pages（自动提供 SSL）
@@ -251,7 +254,7 @@ const vditor = new Vditor('vditor', {
 ## 六、方案选择
 
 | 方案 | 工作量 | 功能完整度 | 推荐场景 |
-|------|--------|-----------|----------|
+| ------ | -------- | ----------- | ---------- |
 | A：克隆 Demo | 中 | ⭐⭐⭐ | 要完整 Demo 参考 |
 | B：CDN 单页 | 低 | ⭐ | 快速上手 |
 | A+B 结合 | 中 | ⭐⭐⭐ | **推荐** — 独立编辑器 + Demo 参考 |

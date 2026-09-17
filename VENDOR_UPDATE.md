@@ -3,10 +3,10 @@
 `vendor/` is fully self-hosted and pinned; there is no `npm install` at build or CI time.
 The two vendored libraries:
 
-| Library | Repo | Pinned version | Vendored files |
-|---------|------|----------------|----------------|
-| vditor | https://github.com/Vanessa219/vditor | 3.11.2 | `vendor/vditor/{LICENSE,dist/}` |
-| dockview-core | https://github.com/mathuo/dockview | 6.2.2 | `vendor/dockview/{LICENSE,index.mjs,dockview.css}` |
+| Library       | Repo                                          | Pinned version | Vendored files                                     |
+| ------------- | --------------------------------------------- | -------------- | -------------------------------------------------- |
+| vditor        | <https://github.com/Vanessa219/vditor>        | 3.11.2         | `vendor/vditor/{LICENSE,dist/}`                    |
+| dockview-core | <https://github.com/mathuo/dockview>          | 6.2.2          | `vendor/dockview/{LICENSE,index.mjs,dockview.css}` |
 
 Cloudflare serves `vendor/*` with `Cache-Control: public, max-age=31536000, immutable`
 (see `_headers`), so a vendor update is **not** picked up by clients unless the cache is purged.
@@ -15,12 +15,12 @@ Cloudflare serves `vendor/*` with `Cache-Control: public, max-age=31536000, immu
 > stale edge copy for a short window after any deploy (not just vendor updates). If a deployment
 > isn't picked up, purge `/js/*`, `/css/*`, `/index.html`, `/sw.js` (see step 3) — or the whole
 > zone with `{"purge_everything":true}`.
-
+>
 > **Clean-URL note**: Cloudflare Pages redirects `vditor-shell.html` → `/vditor-shell` (308).
 > All code must reference the clean URL `/vditor-shell` (the shell's iframe `src` and the SW
 > precache entry); `_headers` preloads are scoped to `/vditor-shell`. Local dev serves the
 > extensionless path via a fallback in `test.py` so behavior matches production.
-
+>
 > Replace `<REPO>` below with the path to this repo, and `<VER>` with the target version.
 
 ## 1. Download the pinned release and replace the subtree
